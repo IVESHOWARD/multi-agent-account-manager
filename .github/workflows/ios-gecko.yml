@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  WRAPPER: 7f3b15f2a9334924de13d3c24318be9385f84051
+  WRAPPER: 7502178294dc2c22fb31740bbfa078e5060f3c8a
 
 jobs:
   preflight:
@@ -42,13 +42,13 @@ jobs:
   gecko:
     name: Standard Gecko engine
     needs: preflight
-    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@7f3b15f2a9334924de13d3c24318be9385f84051
+    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@7502178294dc2c22fb31740bbfa078e5060f3c8a
     with:
       revision: ${{ needs.preflight.outputs.revision }}
 
   ios:
     name: Link GeckoView and package Account Manager
-    runs-on: macos-26
+    runs-on: macos-26-intel
     needs: gecko
     timeout-minutes: 180
     steps:
