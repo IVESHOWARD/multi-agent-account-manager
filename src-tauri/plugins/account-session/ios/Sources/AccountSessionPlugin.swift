@@ -5,6 +5,9 @@ import Security
 import Tauri
 import UIKit
 import WebKit
+#if MAAM_GECKO
+import GeckoView
+#endif
 
 enum AccountSessionLanguage {
   private static let prefKey = "maam_ui_english"
@@ -671,9 +674,7 @@ public class AccountSessionPlugin: Plugin {
     do {
       let args = try invoke.parseArgs(EvalJsArgs.self)
       DispatchQueue.main.async {
-        if let wv = AccountSessionCoordinator.shared.activeWebViewForSwitchSeq(args.switchSeq) {
-          wv.evaluateJavaScript(args.script, completionHandler: nil)
-        }
+        AccountSessionCoordinator.shared.evaluateJavaScriptForSwitchSeq(args.switchSeq, script: args.script)
         invoke.resolve()
       }
     } catch {
@@ -707,11 +708,32 @@ public class AccountSessionPlugin: Plugin {
           invoke.reject(AccountSessionLanguage.text("目标 Profile 视图尚未销毁", "Target profile view is still active"))
           return
         }
+        #if MAAM_GECKO
+        let finishDeletion: () -> Void = {
+          Task { @MainActor in
+            do {
+              try await GeckoAccountSessionAdapter.clearProfileContext(normUuid)
+            } catch {
+              invoke.reject(AccountSessionLanguage.text(
+                "删除 Gecko 资料失败: \(error.localizedDescription)",
+                "Failed to delete Gecko profile: \(error.localizedDescription)"
+              ))
+              return
+            }
+            LegacyCookieVault.shared.deleteProfile(uuid: normUuid)
+            invoke.resolve()
+          }
+        }
+        #else
+        let finishDeletion: () -> Void = {
+          LegacyCookieVault.shared.deleteProfile(uuid: normUuid)
+          invoke.resolve()
+        }
+        #endif
         if #available(iOS 17.0, *) {
           WKWebsiteDataStore.fetchAllDataStoreIdentifiers { uuids in
             guard uuids.contains(parsedUuid) else {
-              LegacyCookieVault.shared.deleteProfile(uuid: normUuid)
-              invoke.resolve()
+              finishDeletion()
               return
             }
             WKWebsiteDataStore.remove(forIdentifier: parsedUuid) { err in
@@ -721,14 +743,12 @@ public class AccountSessionPlugin: Plugin {
                   "Failed to delete iOS profile: \(err.localizedDescription)"
                 ))
               } else {
-                LegacyCookieVault.shared.deleteProfile(uuid: normUuid)
-                invoke.resolve()
+                finishDeletion()
               }
             }
           }
         } else {
-          LegacyCookieVault.shared.deleteProfile(uuid: normUuid)
-          invoke.resolve()
+          finishDeletion()
         }
       }
     } catch {

@@ -4,6 +4,16 @@ set -euo pipefail
 unset HOMEBREW_ASK
 export IPHONEOS_DEPLOYMENT_TARGET="16.0"
 
+# Gecko is an opt-in build mode. It requires the complete Firefox-derived
+# runtime, generated headers, GeckoView framework target, and helper extension
+# to be supplied by the caller; the normal build remains WebKit-only.
+if [ "${MAAM_GECKO:-0}" = "1" ]; then
+  if [ -z "${MAAM_GECKO_PROJECT_HOOK:-}" ] || [ ! -x "${MAAM_GECKO_PROJECT_HOOK}" ]; then
+    echo "MAAM_GECKO=1 requires an executable MAAM_GECKO_PROJECT_HOOK that adds GeckoView and the helper target to the generated Xcode project" >&2
+    exit 2
+  fi
+fi
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
@@ -155,6 +165,25 @@ if "CFBundleIcons:" not in text:
 if text != orig:
     path.write_text(text, encoding="utf-8")
 PY
+
+if [ "${MAAM_GECKO:-0}" = "1" ]; then
+  "$MAAM_GECKO_PROJECT_HOOK" "$ROOT_DIR/src-tauri/gen/apple/project.yml"
+  python3 - "$ROOT_DIR/src-tauri/gen/apple/project.yml" <<'PY'
+import pathlib
+import sys
+
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+required = {
+    "Swift compilation condition": "MAAM_GECKO",
+    "GeckoView framework link": "GeckoView.framework",
+    "embedded Gecko helper extension": ".appex",
+    "runtime opt-in Info.plist key": "MAAMUseGecko",
+}
+missing = [label for label, token in required.items() if token not in text]
+if missing:
+    raise SystemExit("Gecko Xcode project hook omitted: " + ", ".join(missing))
+PY
+fi
 
 (
   cd "$ROOT_DIR/src-tauri/gen/apple"

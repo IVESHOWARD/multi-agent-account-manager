@@ -3,6 +3,9 @@ import Network
 import Tauri
 import UIKit
 import WebKit
+#if MAAM_GECKO
+import GeckoView
+#endif
 
 struct MobileAccountSessionSpec {
   let providerId: String
@@ -21,7 +24,7 @@ struct MobileAccountSessionSpec {
   let desktopBridgeScript: String?
 }
 
-private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
+final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
   weak var target: WKScriptMessageHandler?
   init(_ target: WKScriptMessageHandler) {
     self.target = target
@@ -236,6 +239,7 @@ final class AccountSessionCoordinator {
     lock.lock()
     if controllerRef === vc {
       controllerRef = nil
+      activeSpec = nil
     }
     lock.unlock()
   }
@@ -280,6 +284,14 @@ final class AccountSessionCoordinator {
     let vc = matched ? controllerRef : nil
     lock.unlock()
     return vc?.currentMainWebView
+  }
+
+  func evaluateJavaScriptForSwitchSeq(_ switchSeq: UInt64, script: String) {
+    lock.lock()
+    let matched = latestSwitchSeq == switchSeq && activeSpec?.switchSeq == switchSeq
+    let vc = matched ? controllerRef : nil
+    lock.unlock()
+    vc?.evaluateJavaScript(script)
   }
 
   func markCommittedAndReveal(_ switchSeq: UInt64, title: String) {
@@ -471,6 +483,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private var staleResetDone = false
   private var hasConfirmedAuth = false
   private var lastProcessTerminateReloadAt: TimeInterval = 0
+  private var mainLocationURL: URL?
+  private var geckoFailureSent = false
 
   private let headerView = UIView()
   private let backButton = UIButton(type: .system)
@@ -486,6 +500,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private let popupWebSlot = UIView()
 
   private var mainWebView: WKWebView?
+  private var mainEngine: AccountSessionJavaScriptEngine?
+  #if MAAM_GECKO
+  private var mainGeckoAdapter: GeckoAccountSessionAdapter?
+  private var popupGeckoAdapter: GeckoAccountSessionAdapter?
+  #endif
   private var popupWebView: WKWebView?
   private var popupCommitted = false
   private var pendingDismiss = false
@@ -646,7 +665,22 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
   }
 
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isBeingDismissed || isMovingFromParent else { return }
+    closePopupWebView()
+    mainEngine?.close()
+    // A system dismissal (for example, an interactive full-screen swipe) can
+    // finish before deinit. Release the coordinator's active UUID now so a
+    // subsequent profile deletion is not blocked on a stale weak controller.
+    AccountSessionCoordinator.shared.detachController(self)
+  }
+
   deinit {
+    mainEngine?.close()
+    #if MAAM_GECKO
+    popupGeckoAdapter?.close()
+    #endif
     let timer = probeTimer
     let wv = mainWebView
     let pendingDownloads = Array(activeDownloads.values)
@@ -830,6 +864,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
     currentSpec = spec
     committedSent = false
+    mainLocationURL = nil
+    geckoFailureSent = false
     consecutiveLoggedOutCount = 0
     capturedTypedIdentity = ""
     staleResetDone = false
@@ -839,7 +875,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     popupCloseButton.setTitle(AccountSessionLanguage.text("关闭弹窗", "Close"), for: .normal)
     titleLabel.text = AccountSessionLanguage.localizeTitle("\(spec.providerName) · \(spec.alias)")
 
+    mainEngine?.view.removeFromSuperview()
+    mainEngine?.close()
+    mainEngine = nil
     closePopupWebView()
+    #if MAAM_GECKO
+    mainGeckoAdapter = nil
+    #endif
     cancelAllDownloads()
     pendingDismiss = false
     probeTimer?.invalidate()
@@ -856,6 +898,40 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       dismissSafely()
       return
     }
+
+    #if MAAM_GECKO
+    let geckoRequested = ProcessInfo.processInfo.environment["MAAM_USE_GECKO"] == "1" ||
+      Bundle.main.object(forInfoDictionaryKey: "MAAMUseGecko") as? Bool == true
+    let hasAccountProxy = !(spec.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    if geckoRequested && !hasAccountProxy {
+      let gecko = GeckoAccountSessionAdapter(
+        profileContextId: uuid.uuidString.lowercased(),
+        navigationStartScripts: [spec.timezoneInitScript].compactMap { $0 },
+        documentEndScripts: [spec.desktopBridgeScript].compactMap { $0 }
+      )
+      mainGeckoAdapter = gecko
+      mainEngine = gecko
+      attachGeckoCallbacks(gecko)
+      gecko.setMessageHandler { [weak self] message in
+        self?.handleAccountScriptMessage(message)
+      }
+      let engineView = gecko.view
+      engineView.translatesAutoresizingMaskIntoConstraints = false
+      contentContainer.addSubview(engineView)
+      NSLayoutConstraint.activate([
+        engineView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+        engineView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+        engineView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+        engineView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
+      ])
+      spinner.startAnimating()
+      gecko.load(spec.entryUrl)
+      probeTimer = Timer.scheduledTimer(withTimeInterval: 1.1, repeats: true) { [weak self] _ in
+        self?.runProbeTick()
+      }
+      return
+    }
+    #endif
 
     let dataStore: WKWebsiteDataStore
     if #available(iOS 17.0, *) {
@@ -899,8 +975,6 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     } else {
       config.preferences.javaScriptEnabled = true
     }
-    config.userContentController.add(WeakScriptMessageProxy(self), name: "diehaoDesktop")
-    config.userContentController.add(WeakScriptMessageProxy(self), name: "maamDownload")
     config.userContentController.addUserScript(
       WKUserScript(source: Self.hookInitScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     )
@@ -932,6 +1006,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       wv.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
     ])
     mainWebView = wv
+    mainEngine = WKAccountSessionAdapter(webView: wv)
+    mainEngine?.setMessageHandler { [weak self] message in
+      self?.handleAccountScriptMessage(message)
+    }
 
     if let entryUrl = URL(string: spec.entryUrl) {
       spinner.startAnimating()
@@ -945,7 +1023,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
             guard AccountSessionCoordinator.shared.isCurrent(switchSeq, viewInstanceId) else { return }
             let savedCookies = existing.isEmpty ? LegacyCookieVault.shared.loadCookies(uuid: uuid) : []
             if savedCookies.isEmpty {
-              wv.load(URLRequest(url: entryUrl))
+              self.mainEngine?.load(entryUrl.absoluteString)
             } else {
               let group = DispatchGroup()
               for cookie in savedCookies {
@@ -957,7 +1035,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
               group.notify(queue: .main) { [weak self, weak wv] in
                 guard let self = self, let wv = wv, self.mainWebView === wv else { return }
                 guard AccountSessionCoordinator.shared.isCurrent(switchSeq, viewInstanceId) else { return }
-                wv.load(URLRequest(url: entryUrl))
+                self.mainEngine?.load(entryUrl.absoluteString)
               }
             }
           }
@@ -965,7 +1043,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       } else {
         let savedCookies = LegacyCookieVault.shared.loadCookies(uuid: spec.uuid)
         if savedCookies.isEmpty {
-          wv.load(URLRequest(url: entryUrl))
+          self.mainEngine?.load(entryUrl.absoluteString)
         } else {
           let group = DispatchGroup()
           for cookie in savedCookies {
@@ -977,7 +1055,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           group.notify(queue: .main) { [weak self, weak wv] in
             guard let self = self, let wv = wv, self.mainWebView === wv else { return }
             guard AccountSessionCoordinator.shared.isCurrent(spec.switchSeq, spec.viewInstanceId) else { return }
-            wv.load(URLRequest(url: entryUrl))
+            self.mainEngine?.load(entryUrl.absoluteString)
           }
         }
       }
@@ -1013,7 +1091,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     probeTimer = nil
     closePopupWebView()
     cancelAllDownloads()
-    mainWebView?.stopLoading()
+    // Close immediately instead of relying solely on viewDidDisappear. The
+    // manager can invalidate a session before its presentation transition has
+    // completed, and profile deletion must not race a still-open Gecko window.
+    mainEngine?.close()
     if presentingViewController != nil {
       dismiss(animated: true)
     }
@@ -1078,7 +1159,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     return (allReadOnly, lines.joined(separator: "\n"))
   }
 
-  private func notifyDesktopActionRejected(requestId: String) {
+  private func notifyDesktopActionRejected(
+    requestId: String,
+    engine: AccountSessionJavaScriptEngine? = nil
+  ) {
     let reqData = (try? JSONSerialization.data(withJSONObject: [requestId])) ?? Data("[\"\"]".utf8)
     let reqArrStr = String(data: reqData, encoding: .utf8) ?? "[\"\"]"
     let payload: [String: Any] = [
@@ -1089,15 +1173,43 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     let payloadData = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
     let payloadStr = String(data: payloadData, encoding: .utf8) ?? "{}"
     let js = "window.__diehaoOnDesktopResult && window.__diehaoOnDesktopResult((\(reqArrStr))[0], \(payloadStr));"
-    mainWebView?.evaluateJavaScript(js, completionHandler: nil)
+    (engine ?? mainEngine)?.evaluateJavaScript(js, completion: nil)
   }
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    handleAccountScriptMessage(AccountSessionScriptMessage(
+      name: message.name,
+      body: message.body,
+      sourceView: message.webView
+    ))
+  }
+
+  private func handleAccountScriptMessage(_ message: AccountSessionScriptMessage) {
     if message.name == "maamDownload" {
-      handleJsDownloadMessage(message.body, webView: message.webView)
+#if MAAM_GECKO
+      if message.sourceView is GeckoView {
+        if let payload = message.body as? [String: Any],
+           (payload["action"] as? String) == "url",
+           let rawUrl = payload["url"] as? String,
+           rawUrl.lowercased().hasPrefix("data:") {
+          handleJsDownloadMessage(message.body, webView: nil)
+          return
+        }
+        showDownloadMessage(
+          title: AccountSessionLanguage.text("下载暂不可用", "Download unavailable"),
+          message: AccountSessionLanguage.text(
+            "Gecko 目前只支持保存 data: 下载；需登录态的链接和 Blob 下载暂不可用，请在网页中打开文件链接或切回 WK 后端。",
+            "Gecko currently supports data: downloads only. Authenticated links and Blob downloads are unavailable; open the file link in-page or switch back to WK."
+          )
+        )
+        return
+      }
+#endif
+      handleJsDownloadMessage(message.body, webView: message.sourceView as? WKWebView ?? mainWebView)
       return
     }
     guard message.name == "diehaoDesktop" else { return }
+    let responseEngine = engineForScriptMessage(message)
     guard let bodyStr = message.body as? String,
           let data = bodyStr.data(using: .utf8),
           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1107,7 +1219,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
     guard let parsed = parseDesktopActionBatch(rawJson) else {
       DispatchQueue.main.async { [weak self] in
-        self?.notifyDesktopActionRejected(requestId: requestId)
+        self?.notifyDesktopActionRejected(requestId: requestId, engine: responseEngine)
       }
       return
     }
@@ -1123,7 +1235,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
     DispatchQueue.main.async { [weak self] in
       guard let self = self, self.viewIfLoaded?.window != nil else {
-        self?.notifyDesktopActionRejected(requestId: requestId)
+        self?.notifyDesktopActionRejected(requestId: requestId, engine: responseEngine)
         return
       }
       let alert = UIAlertController(
@@ -1135,7 +1247,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         title: AccountSessionLanguage.text("拒绝", "Deny"),
         style: .cancel
       ) { [weak self] _ in
-        self?.notifyDesktopActionRejected(requestId: requestId)
+        self?.notifyDesktopActionRejected(requestId: requestId, engine: responseEngine)
       })
       alert.addAction(UIAlertAction(
         title: AccountSessionLanguage.text("允许执行", "Allow"),
@@ -1161,6 +1273,21 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
   }
 
+  private func engineForScriptMessage(_ message: AccountSessionScriptMessage) -> AccountSessionJavaScriptEngine? {
+    #if MAAM_GECKO
+    if let sourceView = message.sourceView,
+       let popup = popupGeckoAdapter,
+       sourceView === popup.view {
+      return popup
+    }
+    #endif
+    return mainEngine
+  }
+
+  func evaluateJavaScript(_ script: String) {
+    mainEngine?.evaluateJavaScript(script, completion: nil)
+  }
+
   @objc private func handleBackTapped() {
     if !popupContainer.isHidden {
       closePopupWebView()
@@ -1172,14 +1299,19 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     cancelAllDownloads()
     let spec = currentSpec
     AccountSessionCoordinator.shared.emitActivityClosed(spec: spec)
+    mainEngine?.close()
     dismiss(animated: true)
   }
 
   @objc private func handleReloadTapped() {
     if let popup = popupWebView, !popupContainer.isHidden {
       popup.reload()
+#if MAAM_GECKO
+    } else if let popup = popupGeckoAdapter, !popupContainer.isHidden {
+      popup.reload()
+#endif
     } else {
-      mainWebView?.reload()
+      mainEngine?.reload()
     }
   }
 
@@ -1195,6 +1327,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     popupWebView?.stopLoading()
     popupWebView?.removeFromSuperview()
     popupWebView = nil
+    #if MAAM_GECKO
+    popupGeckoAdapter?.close()
+    popupGeckoAdapter?.view.removeFromSuperview()
+    popupGeckoAdapter = nil
+    #endif
     popupCommitted = false
     popupContainer.isHidden = true
   }
@@ -1443,6 +1580,226 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
   }
 
+#if MAAM_GECKO
+  /// Attach the controller's account policy and lifecycle handling to a Gecko
+  /// main session. This is intentionally separate from backend construction:
+  /// Gecko remains opt-in until its cookie, download, and document-start
+  /// capabilities are equivalent to the current WK path.
+  private func attachGeckoCallbacks(_ adapter: GeckoAccountSessionAdapter) {
+    adapter.navigationPolicy = { [weak self] url, request, isMainFrame in
+      self?.allowsGeckoNavigation(url, request: request, isMainFrame: isMainFrame) ?? false
+    }
+    adapter.pageDidStart = { [weak self] _ in
+      guard let self,
+            AccountSessionCoordinator.shared.isCurrent(self.currentSpec.switchSeq, self.currentSpec.viewInstanceId)
+      else { return }
+      self.spinner.startAnimating()
+    }
+    adapter.progressDidChange = { [weak self] progress in
+      guard let self else { return }
+      if progress >= 100 {
+        self.spinner.stopAnimating()
+      } else if progress > 0 {
+        self.spinner.startAnimating()
+      }
+    }
+    adapter.locationDidChange = { [weak self] rawUrl in
+      self?.handleGeckoLocationChange(rawUrl)
+    }
+    adapter.loadErrorDidOccur = { [weak self] description in
+      self?.handleGeckoLoadFailure(description)
+    }
+    adapter.pageDidStop = { [weak self] success in
+      self?.handleGeckoPageStop(success)
+    }
+    adapter.createPopupSession = { [weak self] rawUrl, windowId, _ in
+      guard let self, let url = URL(string: rawUrl), self.allowsGeckoPopup(url),
+            let uuid = UUID(uuidString: self.currentSpec.uuid) else { return nil }
+      self.closePopupWebView()
+      let popup = GeckoAccountSessionAdapter(
+        profileContextId: uuid.uuidString.lowercased(),
+        windowId: windowId,
+        autoOpen: false,
+        navigationStartScripts: [self.currentSpec.timezoneInitScript].compactMap { $0 },
+        documentEndScripts: [self.currentSpec.desktopBridgeScript].compactMap { $0 }
+      )
+      popup.navigationPolicy = { [weak self] target, _, isMainFrame in
+        guard let self else { return false }
+        if isMainFrame { return self.allowsGeckoPopup(target) }
+        return ["https", "http", "about", "blob", "data"].contains(target.scheme?.lowercased() ?? "")
+      }
+      popup.setMessageHandler { [weak self] message in
+        self?.handleAccountScriptMessage(message)
+      }
+      popup.locationDidChange = { [weak self] value in
+        guard let self, let value, let target = URL(string: value) else { return }
+        self.popupDomainLabel.text = target.host.map { "🔒 \($0)" } ?? AccountSessionLanguage.text("登录窗口", "Sign-in window")
+      }
+      popup.loadErrorDidOccur = { [weak self, weak popup] _ in
+        guard let self, self.popupGeckoAdapter === popup else { return }
+        self.closePopupWebView()
+      }
+      let attachPopupSessionView = popup.session.onDidOpen
+      popup.session.onDidOpen = { [weak self, weak popup] in
+        attachPopupSessionView?()
+        guard let self, let popup else { return }
+        popup.view.translatesAutoresizingMaskIntoConstraints = false
+        self.popupWebSlot.addSubview(popup.view)
+        NSLayoutConstraint.activate([
+          popup.view.topAnchor.constraint(equalTo: self.popupWebSlot.topAnchor),
+          popup.view.leadingAnchor.constraint(equalTo: self.popupWebSlot.leadingAnchor),
+          popup.view.trailingAnchor.constraint(equalTo: self.popupWebSlot.trailingAnchor),
+          popup.view.bottomAnchor.constraint(equalTo: self.popupWebSlot.bottomAnchor),
+        ])
+      }
+      self.popupGeckoAdapter = popup
+      self.popupContainer.isHidden = false
+      self.popupDomainLabel.text = url.host.map { "🔒 \($0)" } ?? AccountSessionLanguage.text("登录窗口", "Sign-in window")
+      return popup.session
+    }
+  }
+
+  private func allowsGeckoPopup(_ url: URL) -> Bool {
+    let absolute = url.absoluteString.lowercased()
+    if absolute == "about:blank" || absolute.hasPrefix("about:srcdoc") {
+      // Script-created windows commonly start at about:blank and navigate to
+      // their real target later. Permit that placeholder only when the owning
+      // account page is already allowed; the next main-frame navigation still
+      // goes through the HTTPS/allowlist policy below.
+      return AccountSessionCoordinator.shared.hostMatchesAllowed(
+        mainLocationURL,
+        allowedHosts: currentSpec.allowedHosts
+      ) || AccountSessionCoordinator.shared.hostMatchesAllowed(
+        URL(string: currentSpec.entryUrl),
+        allowedHosts: currentSpec.allowedHosts
+      )
+    }
+    guard url.scheme?.lowercased() == "https" else { return false }
+    if AccountSessionCoordinator.shared.isGoogleOAuthHost(url),
+       !currentSpec.allowedHosts.contains("*"), currentSpec.providerId != "muse" {
+      AccountSessionCoordinator.shared.emitExternalAuthUnavailable(
+        spec: currentSpec,
+        reason: AccountSessionLanguage.text(
+          "iOS 内置窗口暂不支持 Google OAuth，请使用 Chrome 登录后导入 Cookie",
+          "Google OAuth is unavailable in embedded iOS WebView. Sign in via Chrome and import cookies."
+        ),
+        url: url.absoluteString
+      )
+      return false
+    }
+    return AccountSessionCoordinator.shared.hostMatchesAllowed(url, allowedHosts: currentSpec.allowedHosts) ||
+      (currentSpec.providerId == "muse" && AccountSessionCoordinator.shared.isGoogleAuthSupportHost(url))
+  }
+
+  private func allowsGeckoNavigation(
+    _ url: URL,
+    request: LoadRequest,
+    isMainFrame: Bool
+  ) -> Bool {
+    let scheme = url.scheme?.lowercased() ?? ""
+    let absolute = url.absoluteString
+    if absolute == "about:blank" || absolute.hasPrefix("about:srcdoc") {
+      return true
+    }
+    if scheme == "blob" {
+      return allowsGeckoBlobNavigation(url, request: request)
+    }
+    if !isMainFrame {
+      return ["https", "http", "about", "blob", "data"].contains(scheme)
+    }
+    guard scheme == "https" else { return false }
+    if AccountSessionCoordinator.shared.isGoogleOAuthHost(url),
+       !currentSpec.allowedHosts.contains("*"), currentSpec.providerId != "muse" {
+      AccountSessionCoordinator.shared.emitExternalAuthUnavailable(
+        spec: currentSpec,
+        reason: AccountSessionLanguage.text(
+          "iOS 内置窗口暂不支持 Google OAuth，请使用 Chrome 登录后导入 Cookie",
+          "Google OAuth is unavailable in embedded iOS WebView. Sign in via Chrome and import cookies."
+        ),
+        url: url.absoluteString
+      )
+      return false
+    }
+    return AccountSessionCoordinator.shared.hostMatchesAllowed(url, allowedHosts: currentSpec.allowedHosts) ||
+      (currentSpec.providerId == "muse" && AccountSessionCoordinator.shared.isGoogleAuthSupportHost(url))
+  }
+
+  private func allowsGeckoBlobNavigation(
+    _ url: URL,
+    request: LoadRequest
+  ) -> Bool {
+    let rawOrigin = String(url.absoluteString.dropFirst("blob:".count))
+    if rawOrigin.hasPrefix("null/") {
+      // Opaque blob URLs do not carry an origin. Only accept them when they
+      // were created by the currently allowed page (or an allowed trigger),
+      // rather than allowing arbitrary top-level blob:null navigations.
+      return AccountSessionCoordinator.shared.hostMatchesAllowed(mainLocationURL, allowedHosts: currentSpec.allowedHosts) ||
+        AccountSessionCoordinator.shared.hostMatchesAllowed(
+          request.triggerUri.flatMap { URL(string: $0) },
+          allowedHosts: currentSpec.allowedHosts
+        )
+    }
+    guard let origin = URL(string: rawOrigin),
+          origin.scheme?.lowercased() == "https" else {
+      return false
+    }
+    return AccountSessionCoordinator.shared.hostMatchesAllowed(origin, allowedHosts: currentSpec.allowedHosts) ||
+      (currentSpec.providerId == "muse" && AccountSessionCoordinator.shared.isGoogleAuthSupportHost(origin))
+  }
+
+  private func handleGeckoLocationChange(_ rawUrl: String?) {
+    guard let rawUrl, let url = URL(string: rawUrl) else { return }
+    mainLocationURL = url
+    guard url.absoluteString != "about:blank",
+          AccountSessionCoordinator.shared.hostMatchesAllowed(url, allowedHosts: currentSpec.allowedHosts),
+          !committedSent else { return }
+    committedSent = true
+    AccountSessionCoordinator.shared.emitPageCommitVisible(spec: currentSpec, url: url.absoluteString)
+  }
+
+  private func handleGeckoPageStop(_ success: Bool) {
+    guard AccountSessionCoordinator.shared.isCurrent(currentSpec.switchSeq, currentSpec.viewInstanceId) else {
+      return
+    }
+    spinner.stopAnimating()
+    guard success else {
+      handleGeckoLoadFailure(nil)
+      return
+    }
+    runProbeTick()
+    guard currentSpec.providerId == "muse",
+          AccountSessionCoordinator.shared.isGoogleOAuthHost(mainLocationURL) else { return }
+    let checkJs = "(() => { const t = (document.body?.innerText || '').toLowerCase(); return t.includes('disallowed_useragent') || t.includes('403. that’s an error') || t.includes(\"403. that's an error\"); })()"
+    mainEngine?.evaluateJavaScript(checkJs) { [weak self] result in
+      guard let self, case let .success(value) = result, (value as? Bool) == true else { return }
+      self.emitEmbeddedGoogleAuthBlocked(url: self.mainLocationURL?.absoluteString)
+    }
+  }
+
+  private func handleGeckoLoadFailure(_ description: String?) {
+    spinner.stopAnimating()
+    guard AccountSessionCoordinator.shared.isCurrent(currentSpec.switchSeq, currentSpec.viewInstanceId),
+          !committedSent, !geckoFailureSent else { return }
+    geckoFailureSent = true
+    let detail = description.map { "：\($0)" } ?? ""
+    AccountSessionCoordinator.shared.emitSessionFailed(
+      spec: currentSpec,
+      reason: AccountSessionLanguage.text("页面加载失败\(detail)", "Page load failed\(detail)")
+    )
+  }
+
+  private func emitEmbeddedGoogleAuthBlocked(url: String?) {
+    AccountSessionCoordinator.shared.emitExternalAuthUnavailable(
+      spec: currentSpec,
+      reason: AccountSessionLanguage.text(
+        "Google 安全策略禁止内置页授权，请改用邮箱/验证码登录，或在电脑端登录后同步登录态",
+        "Google blocks embedded WebView sign-in. Use email/code login or sync your session from desktop."
+      ),
+      url: url
+    )
+  }
+#endif
+
   private func showDownloadMessage(title: String, message: String) {
     guard viewIfLoaded?.window != nil, !isBeingDismissed, presentedViewController == nil else { return }
     let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
@@ -1617,6 +1974,14 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     guard let dict = body as? [String: Any],
           let action = dict["action"] as? String else { return }
     switch action {
+    case "unsupported":
+      showDownloadMessage(
+        title: AccountSessionLanguage.text("无法下载", "Download unavailable"),
+        message: AccountSessionLanguage.text(
+          "此 Gecko 下载内容超过内嵌消息通道限制，请在系统浏览器中下载。",
+          "This Gecko download exceeds the in-app message limit. Open it in a browser to download."
+        )
+      )
     case "url":
       guard let rawUrl = dict["url"] as? String, !rawUrl.isEmpty else { return }
       let hintName = (dict["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1894,10 +2259,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
     }
 
-    mainWebView?.evaluateJavaScript(Self.identityProbeJs) { [weak self] result, _ in
+    mainEngine?.evaluateJavaScript(Self.identityProbeJs) { [weak self] result in
       guard let self = self else { return }
       guard AccountSessionCoordinator.shared.isCurrent(spec.switchSeq, spec.viewInstanceId),
-            let jsonStr = result as? String,
+            case let .success(value) = result,
+            let jsonStr = value as? String,
             let data = jsonStr.data(using: .utf8),
             let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
         return
@@ -1941,11 +2307,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           if stale && !self.staleResetDone && self.hasConfirmedAuth && self.capturedTypedIdentity.isEmpty {
             self.staleResetDone = true
             if spec.providerId == "muse", let entryUrl = URL(string: "https://muse.ai/") {
-              self.mainWebView?.load(URLRequest(url: entryUrl))
+              self.mainEngine?.load(entryUrl.absoluteString)
             } else if spec.providerId == "hark", let loginUrl = URL(string: "https://app.hark.com/login") {
-              self.mainWebView?.load(URLRequest(url: loginUrl))
+              self.mainEngine?.load(loginUrl.absoluteString)
             } else if spec.providerId == "cue", let loginUrl = URL(string: "https://cue.im/login?from=desktop&type=signIn&desktopAgents=1&redirectUrl=https%3A%2F%2Fcue.im%2Flogin-success%3FdesktopAgents%3D1%26agentsScheme%3Dcue") {
-              self.mainWebView?.load(URLRequest(url: loginUrl))
+              self.mainEngine?.load(loginUrl.absoluteString)
             }
           }
           self.hasConfirmedAuth = false

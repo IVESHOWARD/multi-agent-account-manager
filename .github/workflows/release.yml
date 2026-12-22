@@ -460,6 +460,9 @@ jobs:
           DIEHAO_SERVER_URL: ${{ secrets.DIEHAO_SERVER_URL }}
           DIEHAO_PRO_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_PRO_PUBLIC_KEY_B64 }}
           MAAM_RELAY_URL: ${{ secrets.MAAM_RELAY_URL }}
+          # Gecko remains opt-in until a complete Firefox/GeckoView artifact
+          # pipeline and its GPL/MPL notices are supplied to this repository.
+          MAAM_GECKO: "0"
         run: bash scripts/build-ios-ipa.sh
       - uses: actions/upload-artifact@v7
         with:
