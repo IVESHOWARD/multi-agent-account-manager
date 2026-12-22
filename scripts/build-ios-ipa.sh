@@ -4,18 +4,18 @@ set -euo pipefail
 unset HOMEBREW_ASK
 export IPHONEOS_DEPLOYMENT_TARGET="16.0"
 
-# Gecko is an opt-in build mode. It requires the complete Firefox-derived
-# runtime, generated headers, GeckoView framework target, and helper extension
-# to be supplied by the caller; the normal build remains WebKit-only.
-if [ "${MAAM_GECKO:-0}" = "1" ]; then
-  if [ -z "${MAAM_GECKO_PROJECT_HOOK:-}" ] || [ ! -x "${MAAM_GECKO_PROJECT_HOOK}" ]; then
-    echo "MAAM_GECKO=1 requires an executable MAAM_GECKO_PROJECT_HOOK that adds GeckoView and the helper target to the generated Xcode project" >&2
-    exit 2
-  fi
-fi
-
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+SPEC=project.yml
+# The Swift plugin is compiled by Cargo, before XcodeGen runs.
+if [ "${MAAM_GECKO:-0}" = "1" ]; then
+  if [[ "${MAAM_GECKO_SDK:-}" != /* ]]; then
+    echo "MAAM_GECKO=1 requires an absolute MAAM_GECKO_SDK" >&2
+    exit 2
+  fi
+  python3 scripts/gecko-project.py check "$MAAM_GECKO_SDK"
+  SPEC=project-gecko.yml
+fi
 
 npm run build
 
@@ -167,27 +167,14 @@ if text != orig:
 PY
 
 if [ "${MAAM_GECKO:-0}" = "1" ]; then
-  "$MAAM_GECKO_PROJECT_HOOK" "$ROOT_DIR/src-tauri/gen/apple/project.yml"
-  python3 - "$ROOT_DIR/src-tauri/gen/apple/project.yml" <<'PY'
-import pathlib
-import sys
-
-text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-required = {
-    "Swift compilation condition": "MAAM_GECKO",
-    "GeckoView framework link": "GeckoView.framework",
-    "embedded Gecko helper extension": ".appex",
-    "runtime opt-in Info.plist key": "MAAMUseGecko",
-}
-missing = [label for label, token in required.items() if token not in text]
-if missing:
-    raise SystemExit("Gecko Xcode project hook omitted: " + ", ".join(missing))
-PY
+  APPLE="$ROOT_DIR/src-tauri/gen/apple"
+  python3 scripts/gecko-entry.py "$APPLE"
+  python3 scripts/gecko-project.py configure "$MAAM_GECKO_SDK" "$APPLE/project.yml"
 fi
 
 (
   cd "$ROOT_DIR/src-tauri/gen/apple"
-  xcodegen generate --spec project.yml
+  xcodegen generate --spec "$SPEC"
 )
 
 OUT_DIR="$ROOT_DIR/src-tauri/target/ios"
@@ -195,7 +182,11 @@ BUILD_DIR="$OUT_DIR/Build"
 SYM_DIR="$OUT_DIR/Sym"
 OBJ_DIR="$OUT_DIR/Obj"
 PAYLOAD_DIR="$OUT_DIR/Payload"
-IPA_PATH="$OUT_DIR/account-manager-ios-unsigned.ipa"
+IPA_NAME=account-manager-ios-unsigned.ipa
+if [ "${MAAM_GECKO:-0}" = "1" ]; then
+  IPA_NAME=account-manager-gecko-trollstore.ipa
+fi
+IPA_PATH="$OUT_DIR/$IPA_NAME"
 
 rm -rf "$BUILD_DIR" "$PAYLOAD_DIR" "$IPA_PATH"
 mkdir -p "$BUILD_DIR" "$SYM_DIR" "$OBJ_DIR"
@@ -242,12 +233,16 @@ mkdir -p "$PAYLOAD_DIR"
 cp -R "$APP_PATH" "$PAYLOAD_DIR/"
 APP_BASENAME="$(basename "$APP_PATH")"
 rm -rf "$PAYLOAD_DIR/$APP_BASENAME/_CodeSignature"
+if [ "${MAAM_GECKO:-0}" = "1" ]; then
+  python3 scripts/gecko-project.py embed "$MAAM_GECKO_SDK" "$PAYLOAD_DIR/$APP_BASENAME"
+fi
 
 (
   cd "$OUT_DIR"
-  zip -qry "account-manager-ios-unsigned.ipa" "Payload"
+  zip -qry "$IPA_NAME" "Payload"
+  unzip -tq "$IPA_NAME"
 )
 rm -rf "$PAYLOAD_DIR"
 
-echo "Generated unsigned IPA: $IPA_PATH"
+echo "Generated IPA: $IPA_PATH"
 ls -lh "$IPA_PATH"

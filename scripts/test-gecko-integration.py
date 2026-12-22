@@ -38,7 +38,7 @@ checks = {
         for term in ("this.clearSessionContextData(aData.contextId, aCallback)", "async clearSessionContextData(aContextId, aCallback)", "aCallback?.onSuccess()", "request.callback")
     ),
     "known behavior gaps are documented": all(term in DOC for term in ("Cookie import/export", "native download parity", "document-start", "proxy routing", "enqueue acknowledgement")),
-    "installed app has an explicit opt-in key": "MAAMUseGecko" in CONTROLLER and "MAAMUseGecko" in DOC and "runtime opt-in Info.plist key" in (ROOT / "scripts/build-ios-ipa.sh").read_text(),
+    "installed app has an explicit opt-in key": "MAAMUseGecko" in CONTROLLER and "MAAMUseGecko" in DOC and "info.get('MAAMUseGecko') is True" in (ROOT / "scripts/gecko-project.py").read_text(),
 }
 
 failed = [name for name, passed in checks.items() if not passed]

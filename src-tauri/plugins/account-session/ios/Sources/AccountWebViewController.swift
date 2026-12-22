@@ -286,6 +286,7 @@ final class AccountSessionCoordinator {
     return vc?.currentMainWebView
   }
 
+  @MainActor
   func evaluateJavaScriptForSwitchSeq(_ switchSeq: UInt64, script: String) {
     lock.lock()
     let matched = latestSwitchSeq == switchSeq && activeSpec?.switchSeq == switchSeq
@@ -677,9 +678,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   }
 
   deinit {
-    mainEngine?.close()
+    let engine = mainEngine
     #if MAAM_GECKO
-    popupGeckoAdapter?.close()
+    let popup = popupGeckoAdapter
     #endif
     let timer = probeTimer
     let wv = mainWebView
@@ -693,7 +694,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       try? s.handle.close()
       try? FileManager.default.removeItem(at: s.fileUrl.deletingLastPathComponent())
     }
-    let cleanup = {
+    let cleanup: @MainActor () -> Void = {
+      engine?.close()
+      #if MAAM_GECKO
+      popup?.close()
+      #endif
       timer?.invalidate()
       wv?.configuration.userContentController.removeScriptMessageHandler(forName: "diehaoDesktop")
       wv?.configuration.userContentController.removeScriptMessageHandler(forName: "maamDownload")
@@ -708,7 +713,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
     }
     if Thread.isMainThread {
-      cleanup()
+      MainActor.assumeIsolated { cleanup() }
     } else {
       DispatchQueue.main.async(execute: cleanup)
     }
@@ -927,7 +932,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       spinner.startAnimating()
       gecko.load(spec.entryUrl)
       probeTimer = Timer.scheduledTimer(withTimeInterval: 1.1, repeats: true) { [weak self] _ in
-        self?.runProbeTick()
+        Task { @MainActor [weak self] in self?.runProbeTick() }
       }
       return
     }
@@ -1062,7 +1067,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
 
     probeTimer = Timer.scheduledTimer(withTimeInterval: 1.1, repeats: true) { [weak self] _ in
-      self?.runProbeTick()
+      Task { @MainActor [weak self] in self?.runProbeTick() }
     }
   }
 
@@ -1306,13 +1311,15 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   @objc private func handleReloadTapped() {
     if let popup = popupWebView, !popupContainer.isHidden {
       popup.reload()
-#if MAAM_GECKO
-    } else if let popup = popupGeckoAdapter, !popupContainer.isHidden {
-      popup.reload()
-#endif
-    } else {
-      mainEngine?.reload()
+      return
     }
+    #if MAAM_GECKO
+    if let popup = popupGeckoAdapter, !popupContainer.isHidden {
+      popup.reload()
+      return
+    }
+    #endif
+    mainEngine?.reload()
   }
 
   @objc private func handleClosePopupTapped() {

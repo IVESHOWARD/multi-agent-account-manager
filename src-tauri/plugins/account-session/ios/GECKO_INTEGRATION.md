@@ -6,8 +6,7 @@ routes main-session `load`, `reload`, `stop`, and JavaScript evaluation through
 implementation. In a build compiled with `MAAM_GECKO`, either setting
 `MAAM_USE_GECKO=1` in the launch environment or setting the app's Boolean
 `MAAMUseGecko` Info.plist key to `true` selects Gecko for accounts without a
-configured proxy. The project hook must add that Info.plist key when it opts
-the shipped app into Gecko; otherwise the installed app remains on WK.
+configured proxy. Only the dedicated Gecko build sets this key.
 Accounts with a proxy continue to use WK because Gecko proxy routing is not
 implemented. Gecko selection also means the WK Cookie vault is not imported;
 existing accounts may need to sign in again in that backend.
@@ -37,15 +36,22 @@ the account page can be considered behavior-compatible.
 
 ## Required Xcode integration
 
-The executable `MAAM_GECKO_PROJECT_HOOK` receives the generated
-`src-tauri/gen/apple/project.yml` path. It must link Reynard's
-`GeckoView.framework`, embed the Gecko helper `.appex`, and define
-`MAAM_GECKO` for the account-session target and the `MAAMUseGecko` runtime
-Info.plist key. The build script checks that the hook has added those markers
-before running XcodeGen; the hook still
-needs to add valid XcodeGen target dependencies, embed phases, and bundle IDs.
-Gecko runtime startup must happen from the application `main.swift` before any
-account session is opened.
+The dedicated `ios-gecko-*` tag workflow runs in the account-manager fork.
+It pins the wrapper and its reusable engine workflow to the same SHA, checks
+the Firefox gitlink, builds standard Gecko only, and transfers the resulting
+dist within the same Actions run. Never substitute a browser IPA for this SDK.
+Use the same Xcode 26.6 for engine, framework, helper and app. The separate
+`v*` installer workflow remains WebKit-only.
+
+On macOS, with PyYAML 6.0.3 and the iOS build dependencies installed, run
+`tools/release/build-maam-sdk.sh /absolute/path/to/sdk` from the pinned wrapper
+with the patched Gecko dist present. In the app checkout use
+`MAAM_GECKO=1 MAAM_GECKO_SDK=/absolute/path/to/sdk bash scripts/build-ios-ipa.sh`.
+SwiftPM reads the settings during Cargo compilation. The separate Gecko spec
+links GeckoView and the native libraries. `gecko-entry.py` adapts Tauri's
+generated main.mm so XRE can initialize its run-loop source and then hand off
+to Tauri for the only UIApplicationMain call. The original WK path remains
+behind the alternate compiler branch. Test this launch order on a device.
 
 The engine protocol now carries named script messages into one account
 controller handler. WK installs its handlers through a weak message proxy;
@@ -90,13 +96,16 @@ existing WK cookie sync behavior cannot yet be claimed equivalent. Proxy
 configuration and persistence behavior also need implementation and tests.
 
 This is deliberately an opt-in build mode and an experimental backend path.
-The current build-hook check only looks for marker strings in generated
-`project.yml`; it does not validate target membership, framework search paths,
-extension embedding/signing, runtime resources, or launch ordering. A real
-Gecko integration must inspect the generated Xcode project and built app, then
-exercise isolated accounts, navigation denial, early page scripts, popup
+The SDK smoke test imports the Swift module. Packaging checks the host entry,
+arm64 linkage, runtime files, opt-in and helper ID, then ad hoc signs the nested
+code and app without a developer identity. No browser JIT controller, private
+entitlements or custom decoder hooks are installed. Device testing must verify
+the helper can start, render a page and persist an isolated account. Also test
+navigation denial, early page scripts, popup
 creation/closure, downloads, proxy routing, process recovery, and account
-deletion on an iOS device.
+deletion on an iOS device. The cold-start profile check still sees only WK and
+legacy data. Back up profiles first: the experimental build shares the original
+bundle identifier. Never assume a successful CI run proves device compatibility.
 
 A normal Tauri-generated project
 does not contain Firefox's static libraries, generated headers, runtime

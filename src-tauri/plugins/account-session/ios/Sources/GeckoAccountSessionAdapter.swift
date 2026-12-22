@@ -52,7 +52,7 @@ public final class GeckoAccountSessionAdapter: NSObject, AccountSessionJavaScrip
   public var navigationAvailabilityDidChange: ((Bool, Bool) -> Void)?
   public var loadErrorDidOccur: ((String) -> Void)?
   public var navigationPolicy: ((URL, LoadRequest, Bool) -> Bool)?
-  public var createPopupSession: ((String, String, LoadRequestTarget) async -> GeckoSession?)?
+  public var createPopupSession: (@MainActor (String, String, LoadRequestTarget) async -> GeckoSession?)?
 
   // These run when Gecko reports page start, not at the engine's true
   // document_start checkpoint. Use a Gecko WebExtension content script for
@@ -100,7 +100,7 @@ public final class GeckoAccountSessionAdapter: NSObject, AccountSessionJavaScrip
       messageTimer = nil
     } else if messageTimer == nil {
       messageTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-        self?.pollMessages()
+        Task { @MainActor [weak self] in self?.pollMessages() }
       }
     }
   }

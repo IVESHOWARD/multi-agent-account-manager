@@ -1,0 +1,146 @@
+name: Account Manager · iOS Gecko
+run-name: Account Manager Gecko · ${{ github.ref_name }}
+
+on:
+  push:
+    tags: ['ios-gecko-*']
+
+permissions:
+  contents: read
+
+env:
+  WRAPPER: 7f3b15f2a9334924de13d3c24318be9385f84051
+
+jobs:
+  preflight:
+    name: Verify pinned sources and packaging contracts
+    if: github.repository == 'IVESHOWARD/multi-agent-account-manager'
+    runs-on: ubuntu-latest
+    outputs:
+      revision: ${{ steps.pin.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: IVESHOWARD/reynard-browser
+          ref: ${{ env.WRAPPER }}
+          path: reynard-browser-reference
+          persist-credentials: false
+      - id: pin
+        run: |
+          test "$(git -C reynard-browser-reference rev-parse HEAD)" = "$WRAPPER"
+          python3 -m venv "$RUNNER_TEMP/maam-preflight"
+          source "$RUNNER_TEMP/maam-preflight/bin/activate"
+          python3 -m pip install PyYAML==6.0.3
+          python3 app/scripts/test-gecko-integration.py
+          python3 app/scripts/test-gecko-packaging.py
+          echo "revision=$WRAPPER" >> "$GITHUB_OUTPUT"
+
+  gecko:
+    name: Standard Gecko engine
+    needs: preflight
+    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@7f3b15f2a9334924de13d3c24318be9385f84051
+    with:
+      revision: ${{ needs.preflight.outputs.revision }}
+
+  ios:
+    name: Link GeckoView and package Account Manager
+    runs-on: macos-26
+    needs: gecko
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: IVESHOWARD/reynard-browser
+          ref: ${{ env.WRAPPER }}
+          path: reynard-browser-reference
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.6'
+      - uses: actions/download-artifact@v4
+        with:
+          name: maam-gecko-dist
+          path: ${{ runner.temp }}/dist
+      - name: Build only the GeckoView framework and helper
+        working-directory: reynard-browser-reference
+        run: |
+          test "$(git rev-parse HEAD)" = "$WRAPPER"
+          xcodebuild -version
+          df -h .
+          tar -xpf "$RUNNER_TEMP/dist/gecko-dist.tar"
+          ./tools/release/build-maam-sdk.sh "$RUNNER_TEMP/maam-sdk"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: app/src-tauri/mobile-sing-box/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Install iOS build tools
+        working-directory: app
+        run: |
+          for pkg in xcodegen libimobiledevice cocoapods; do
+            brew list "$pkg" >/dev/null 2>&1 || brew install "$pkg"
+          done
+          python3 -m venv "$RUNNER_TEMP/maam-venv"
+          "$RUNNER_TEMP/maam-venv/bin/python3" -m pip install PyYAML==6.0.3
+          echo "$RUNNER_TEMP/maam-venv/bin" >> "$GITHUB_PATH"
+          npm ci
+      - name: Build and verify arm64 IPA without an Apple certificate
+        working-directory: app
+        env:
+          MAAM_GECKO: '1'
+          MAAM_GECKO_SDK: ${{ runner.temp }}/maam-sdk
+        run: |
+          bash scripts/build-ios-ipa.sh
+          mkdir -p delivery
+          cp src-tauri/target/ios/account-manager-gecko-trollstore.ipa delivery/
+          cd delivery
+          unzip -q account-manager-gecko-trollstore.ipa 'Payload/*.app/Licenses/*'
+          cp Payload/*.app/Licenses/SOURCES.txt .
+          zip -qr licenses.zip Payload
+          shasum -a 256 account-manager-gecko-trollstore.ipa licenses.zip SOURCES.txt > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: account-manager-gecko-ios
+          path: |
+            app/delivery/*.ipa
+            app/delivery/licenses.zip
+            app/delivery/SOURCES.txt
+            app/delivery/SHA256SUMS
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    name: Attach verified IPA to an account-manager draft release
+    needs: ios
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: account-manager-gecko-ios
+          path: delivery
+      - name: Verify checksums and create draft
+        working-directory: delivery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Account Manager · Gecko iOS · $GITHUB_REF_NAME" \
+            --notes-file SOURCES.txt account-manager-gecko-trollstore.ipa licenses.zip SOURCES.txt SHA256SUMS
