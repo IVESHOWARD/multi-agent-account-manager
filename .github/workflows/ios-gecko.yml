@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  WRAPPER: abada85a7aa3bdbb0608867cd4ef2edef0c9c610
+  WRAPPER: e8b1b9167d032466eac75b7b8e0d4ec8f08e8e8b
 
 jobs:
   preflight:
@@ -42,7 +42,7 @@ jobs:
   gecko:
     name: Standard Gecko engine
     needs: preflight
-    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@abada85a7aa3bdbb0608867cd4ef2edef0c9c610
+    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@e8b1b9167d032466eac75b7b8e0d4ec8f08e8e8b
     with:
       revision: ${{ needs.preflight.outputs.revision }}
 
@@ -64,7 +64,7 @@ jobs:
           persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '26.6'
+          xcode-version: '27.2'
       - uses: actions/download-artifact@v4
         with:
           name: maam-gecko-dist
