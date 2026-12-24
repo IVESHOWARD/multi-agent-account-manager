@@ -3,6 +3,7 @@ run-name: Account Manager Gecko · ${{ github.ref_name }}
 
 on:
   push:
+    tags: ['ios-gecko-*']
   workflow_dispatch:
     inputs:
       source_ref:
