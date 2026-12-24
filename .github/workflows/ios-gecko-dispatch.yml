@@ -9,7 +9,7 @@ on:
       source_ref:
         description: MAAM source branch or commit to build
         required: false
-        default: 3637c8fe215533a9364a6685f7603145118c37ac
+        default: 14324c1f932fc371fa21b458652dc0470c465a11
         type: string
 
 permissions:
@@ -19,6 +19,6 @@ permissions:
 jobs:
   build:
     if: github.repository == 'IVESHOWARD/multi-agent-account-manager'
-    uses: IVESHOWARD/multi-agent-account-manager/.github/workflows/ios-gecko.yml@412500e016d5e6bae2b6e497b0ffee482b850b4e
+    uses: IVESHOWARD/multi-agent-account-manager/.github/workflows/ios-gecko.yml@14324c1f932fc371fa21b458652dc0470c465a11
     with:
-      source_ref: ${{ inputs.source_ref || '3637c8fe215533a9364a6685f7603145118c37ac' }}
+      source_ref: ${{ inputs.source_ref || '14324c1f932fc371fa21b458652dc0470c465a11' }}
