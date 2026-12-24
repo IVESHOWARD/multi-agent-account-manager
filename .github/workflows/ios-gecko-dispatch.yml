@@ -3,6 +3,7 @@ run-name: Account Manager Gecko · ${{ github.ref_name }}
 
 on:
   push:
+    branches: ['main']
     tags: ['ios-gecko-*']
   workflow_dispatch:
     inputs:
