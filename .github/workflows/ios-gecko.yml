@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  WRAPPER: 7423a7f4c81c30c1d1f84111064b4667aee0cf4e
+  WRAPPER: 421f73c6feca8c1bd6d5ab6a31d063305658b26a
 
 jobs:
   preflight:
@@ -42,7 +42,7 @@ jobs:
   gecko:
     name: Standard Gecko engine
     needs: preflight
-    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@7423a7f4c81c30c1d1f84111064b4667aee0cf4e
+    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@421f73c6feca8c1bd6d5ab6a31d063305658b26a
     with:
       revision: ${{ needs.preflight.outputs.revision }}
 
