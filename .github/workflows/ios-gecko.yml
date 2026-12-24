@@ -3,7 +3,8 @@ run-name: Account Manager Gecko · ${{ github.ref_name }}
 
 on:
   push:
-    tags: ['ios-gecko-*']
+    branches: ['gecko-ios-port']
+    paths: ['.github/workflows/ios-gecko.yml']
 
 permissions:
   contents: read
@@ -126,6 +127,7 @@ jobs:
 
   release:
     name: Attach verified IPA to an account-manager draft release
+    if: startsWith(github.ref, 'refs/tags/ios-gecko-')
     needs: ios
     runs-on: ubuntu-latest
     permissions:
