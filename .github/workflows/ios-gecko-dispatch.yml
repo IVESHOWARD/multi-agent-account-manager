@@ -11,7 +11,7 @@ on:
       source_ref:
         description: MAAM source branch or commit to build
         required: false
-        default: gecko-ios-port
+        default: 3637c8fe215533a9364a6685f7603145118c37ac
         type: string
 
 permissions:
@@ -23,4 +23,4 @@ jobs:
     if: github.repository == 'IVESHOWARD/multi-agent-account-manager'
     uses: IVESHOWARD/multi-agent-account-manager/.github/workflows/ios-gecko.yml@412500e016d5e6bae2b6e497b0ffee482b850b4e
     with:
-      source_ref: ${{ github.event_name == 'push' && github.sha || inputs.source_ref }}
+      source_ref: ${{ inputs.source_ref || '3637c8fe215533a9364a6685f7603145118c37ac' }}
