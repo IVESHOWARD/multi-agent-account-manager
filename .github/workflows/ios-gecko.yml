@@ -1,4 +1,5 @@
 name: Account Manager · iOS Gecko
+# The default-branch launcher invokes this workflow with an explicit source ref.
 run-name: Account Manager Gecko · ${{ github.ref_name }}
 
 on:
