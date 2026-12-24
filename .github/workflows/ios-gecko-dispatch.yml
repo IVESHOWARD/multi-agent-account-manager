@@ -1,0 +1,25 @@
+name: Account Manager · iOS Gecko launcher
+run-name: Account Manager Gecko · ${{ github.ref_name }}
+
+on:
+  push:
+    branches: ['gecko-ios-port']
+    paths: ['.github/workflows/ios-gecko.yml']
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: MAAM source branch or commit to build
+        required: false
+        default: gecko-ios-port
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build:
+    if: github.repository == 'IVESHOWARD/multi-agent-account-manager'
+    uses: IVESHOWARD/multi-agent-account-manager/.github/workflows/ios-gecko.yml@412500e016d5e6bae2b6e497b0ffee482b850b4e
+    with:
+      source_ref: ${{ github.event_name == 'push' && github.sha || inputs.source_ref }}
