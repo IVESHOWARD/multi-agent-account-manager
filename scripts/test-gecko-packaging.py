@@ -13,6 +13,8 @@ scripts = Path(__file__).resolve().parent
 project = runpy.run_path(str(scripts / 'gecko-project.py'))
 entry = runpy.run_path(str(scripts / 'gecko-entry.py'))
 workflow = yaml.safe_load((scripts.parent / '.github/workflows/ios-gecko.yml').read_text())
+triggers = workflow.get('on', workflow.get(True))
+assert set(triggers) == {'workflow_call'}
 pin = workflow['env']['WRAPPER']
 assert re.fullmatch('[a-f0-9]{40}', pin)
 assert workflow['jobs']['gecko']['uses'] == 'IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@' + pin
@@ -23,15 +25,22 @@ assert workflow['jobs']['release']['permissions']['actions'] == 'read'
 assert workflow['jobs']['ios']['runs-on'] == 'xcode-27'
 preflight = workflow['jobs']['preflight']
 assert preflight['outputs']['source_revision'] == '${{ steps.pin.outputs.source_revision }}'
+assert preflight['outputs']['artifact_scope'] == '${{ steps.pin.outputs.artifact_scope }}'
 assert 'git -C app rev-parse HEAD' in preflight['steps'][2]['run']
 assert 'test_find_maam_resume.py' in preflight['steps'][2]['run']
+assert 'test_build_gecko.py' in preflight['steps'][2]['run']
+assert 'source_revision=$(git -C app rev-parse HEAD)' in preflight['steps'][2]['run']
+assert 'scope_name=${TARGET_TAG:-$GITHUB_REF_NAME}' in preflight['steps'][2]['run']
+assert workflow['jobs']['gecko']['with']['artifact_scope'] == '${{ needs.preflight.outputs.artifact_scope }}'
 ios_build = next(step for step in workflow['jobs']['ios']['steps'] if step.get('id') == 'build_ipa')
 assert "'source_ref': os.environ['SOURCE_REF']" in ios_build['run']
 assert "'wrapper': os.environ['WRAPPER']" in ios_build['run']
+assert "'tag': os.environ['TARGET_TAG']" in ios_build['run']
 release_script = workflow['jobs']['release']['steps'][-1]['run']
 assert '--clobber' in release_script and '--draft' in release_script
 assert 'Refusing to overwrite an already published release' in release_script
-assert "'tag': os.environ['GITHUB_REF_NAME']" in release_script
+assert "'tag': os.environ['TARGET_TAG']" in release_script
+assert 'gh release create "$TARGET_TAG"' in release_script
 
 with tempfile.TemporaryDirectory() as name:
     root = Path(name)
