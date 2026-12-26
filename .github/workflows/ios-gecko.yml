@@ -1,6 +1,6 @@
 name: Account Manager · iOS Gecko
 # The default-branch launcher invokes this workflow with an explicit source ref.
-run-name: Account Manager Gecko · ${{ github.ref_name }}
+run-name: Account Manager Gecko · ${{ inputs.release_tag || github.ref_name }}
 
 on:
   workflow_call:
@@ -9,15 +9,20 @@ on:
         required: false
         type: string
         default: ''
-  push:
-    branches: ['gecko-ios-port']
-    paths: ['.github/workflows/ios-gecko.yml']
+      release_tag:
+        required: false
+        type: string
+        default: ''
+# The launcher is the sole entry point. Merging this reusable workflow must not
+# start a second, unscoped engine build alongside the release-tag dispatch.
 
 permissions:
+  actions: read
   contents: read
 
 env:
-  WRAPPER: 6cbecf73c56a923c2a90e3a6fe20894adf5018dc
+  WRAPPER: c8a1abb589c82fc86a3d155406c115b0ef99d31b
+  TARGET_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/ios-gecko-') && github.ref_name) || '' }}
 
 jobs:
   preflight:
@@ -26,6 +31,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       revision: ${{ steps.pin.outputs.revision }}
+      source_revision: ${{ steps.pin.outputs.source_revision }}
+      target_tag: ${{ steps.pin.outputs.target_tag }}
+      artifact_scope: ${{ steps.pin.outputs.artifact_scope }}
+      resume_kind: ${{ steps.resume.outputs.kind }}
+      resume_run_id: ${{ steps.resume.outputs.run_id }}
+      resume_artifact_name: ${{ steps.resume.outputs.artifact_name }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,29 +52,61 @@ jobs:
       - id: pin
         run: |
           test "$(git -C reynard-browser-reference rev-parse HEAD)" = "$WRAPPER"
+          if [ -n "$TARGET_TAG" ] && [[ ! "$TARGET_TAG" =~ ^ios-gecko-[A-Za-z0-9._-]+$ ]]; then
+            echo '::error::release_tag must use the ios-gecko-* namespace'
+            exit 1
+          fi
           python3 -m venv "$RUNNER_TEMP/maam-preflight"
           source "$RUNNER_TEMP/maam-preflight/bin/activate"
           python3 -m pip install PyYAML==6.0.3
+          python3 reynard-browser-reference/.github/workflows/scripts/test_find_maam_resume.py
+          python3 reynard-browser-reference/.github/workflows/scripts/test_build_gecko.py
           python3 app/scripts/test-gecko-integration.py
           python3 app/scripts/test-gecko-packaging.py
           echo "revision=$WRAPPER" >> "$GITHUB_OUTPUT"
+          echo "source_revision=$(git -C app rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "target_tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
+          scope_name=${TARGET_TAG:-$GITHUB_REF_NAME}
+          echo "artifact_scope=$(printf '%s' "$scope_name" | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - id: resume
+        name: Find resumable Gecko output from earlier runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WRAPPER: ${{ env.WRAPPER }}
+          SOURCE_REF: ${{ steps.pin.outputs.source_revision }}
+          RUN_REF_NAME: ${{ github.ref_name }}
+          ARTIFACT_SCOPE: ${{ steps.pin.outputs.artifact_scope }}
+          TARGET_TAG: ${{ steps.pin.outputs.target_tag }}
+        run: python3 reynard-browser-reference/.github/workflows/scripts/find-maam-resume.py
 
   gecko:
     name: Standard Gecko engine
     needs: preflight
-    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@6cbecf73c56a923c2a90e3a6fe20894adf5018dc
+    if: ${{ needs.preflight.outputs.resume_kind != 'dist' && needs.preflight.outputs.resume_kind != 'ipa' }}
+    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@c8a1abb589c82fc86a3d155406c115b0ef99d31b
     with:
       revision: ${{ needs.preflight.outputs.revision }}
+      artifact_scope: ${{ needs.preflight.outputs.artifact_scope }}
+      checkpoint_run_id: ${{ needs.preflight.outputs.resume_kind == 'checkpoint' && needs.preflight.outputs.resume_run_id || '' }}
+      checkpoint_artifact_name: ${{ needs.preflight.outputs.resume_kind == 'checkpoint' && needs.preflight.outputs.resume_artifact_name || '' }}
 
   ios:
     name: Link GeckoView and package Account Manager
     runs-on: xcode-27
-    needs: gecko
+    needs: [preflight, gecko]
+    if: >-
+      ${{
+        always() &&
+        needs.preflight.result == 'success' &&
+        (needs.preflight.outputs.resume_kind == 'dist' ||
+         (needs.preflight.outputs.resume_kind != 'ipa' &&
+          needs.gecko.result == 'success' && needs.gecko.outputs.complete == 'true'))
+      }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref || github.ref }}
+          ref: ${{ needs.preflight.outputs.source_revision }}
           path: app
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -77,8 +120,11 @@ jobs:
           xcode-version: '27.2'
       - uses: actions/download-artifact@v4
         with:
-          name: maam-gecko-dist
+          name: ${{ needs.preflight.outputs.resume_kind == 'dist' && needs.preflight.outputs.resume_artifact_name || needs.gecko.outputs.dist_artifact_name }}
           path: ${{ runner.temp }}/dist
+          run-id: ${{ needs.preflight.outputs.resume_kind == 'dist' && needs.preflight.outputs.resume_run_id || needs.gecko.outputs.dist_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
       - name: Build only the GeckoView framework and helper
         working-directory: reynard-browser-reference
         run: |
@@ -110,10 +156,13 @@ jobs:
           echo "$RUNNER_TEMP/maam-venv/bin" >> "$GITHUB_PATH"
           npm ci
       - name: Build and verify arm64 IPA without an Apple certificate
+        id: build_ipa
         working-directory: app
         env:
           MAAM_GECKO: '1'
           MAAM_GECKO_SDK: ${{ runner.temp }}/maam-sdk
+          SOURCE_REF: ${{ needs.preflight.outputs.source_revision }}
+          TARGET_TAG: ${{ needs.preflight.outputs.target_tag }}
         run: |
           bash scripts/build-ios-ipa.sh
           mkdir -p delivery
@@ -122,7 +171,20 @@ jobs:
           unzip -q account-manager-gecko-trollstore.ipa 'Payload/*.app/Licenses/*'
           cp Payload/*.app/Licenses/SOURCES.txt .
           zip -qr licenses.zip Payload
-          shasum -a 256 account-manager-gecko-trollstore.ipa licenses.zip SOURCES.txt > SHA256SUMS
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          Path('build-info.json').write_text(json.dumps({
+              'source_ref': os.environ['SOURCE_REF'],
+              'wrapper': os.environ['WRAPPER'],
+              'tag': os.environ['TARGET_TAG'],
+          }) + '\n')
+          PY
+          scope_name=${TARGET_TAG:-$GITHUB_REF_NAME}
+          scope_key=$(printf '%s' "$scope_name" | shasum -a 256 | cut -c1-16)
+          source_key=$(printf '%s' "$SOURCE_REF" | shasum -a 256 | cut -c1-16)
+          echo "metadata_artifact_name=account-manager-gecko-ios-meta-v2-${source_key}-${WRAPPER}-${scope_key}" >> "$GITHUB_OUTPUT"
+          shasum -a 256 account-manager-gecko-trollstore.ipa licenses.zip SOURCES.txt build-info.json > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: account-manager-gecko-ios
@@ -131,27 +193,71 @@ jobs:
             app/delivery/licenses.zip
             app/delivery/SOURCES.txt
             app/delivery/SHA256SUMS
+            app/delivery/build-info.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build_ipa.outputs.metadata_artifact_name }}
+          path: app/delivery/build-info.json
+          retention-days: 14
           if-no-files-found: error
           overwrite: true
 
   release:
     name: Attach verified IPA to an account-manager draft release
-    if: startsWith(github.ref, 'refs/tags/ios-gecko-')
-    needs: ios
+    needs: [preflight, gecko, ios]
+    if: >-
+      ${{
+        always() &&
+        needs.preflight.result == 'success' &&
+        needs.preflight.outputs.target_tag != '' &&
+        (needs.preflight.outputs.resume_kind == 'ipa' || needs.ios.result == 'success')
+      }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: account-manager-gecko-ios
           path: delivery
+          run-id: ${{ needs.preflight.outputs.resume_kind == 'ipa' && needs.preflight.outputs.resume_run_id || github.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
       - name: Verify checksums and create draft
         working-directory: delivery
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ needs.preflight.outputs.source_revision }}
+          TARGET_TAG: ${{ needs.preflight.outputs.target_tag }}
         run: |
           sha256sum --check SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "Account Manager · Gecko iOS · $GITHUB_REF_NAME" \
-            --notes-file SOURCES.txt account-manager-gecko-trollstore.ipa licenses.zip SOURCES.txt SHA256SUMS
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          info = json.loads(Path('build-info.json').read_text())
+          expected = {
+              'source_ref': os.environ['SOURCE_REF'],
+              'wrapper': os.environ['WRAPPER'],
+              'tag': os.environ['TARGET_TAG'],
+          }
+          if info != expected:
+              raise SystemExit('IPA metadata does not match the requested source/wrapper/tag')
+          PY
+          files=(account-manager-gecko-trollstore.ipa licenses.zip SOURCES.txt SHA256SUMS build-info.json)
+          if gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            test "$(gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true || {
+              echo '::error::Refusing to overwrite an already published release.'
+              exit 1
+            }
+            gh release upload "$TARGET_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" --draft \
+              --title "Account Manager · Gecko iOS · $TARGET_TAG" --notes-file SOURCES.txt
+          else
+            gh release create "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "Account Manager · Gecko iOS · $TARGET_TAG" \
+              --notes-file SOURCES.txt "${files[@]}"
+          fi
