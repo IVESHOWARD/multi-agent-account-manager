@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 env:
-  WRAPPER: c8a1abb589c82fc86a3d155406c115b0ef99d31b
+  WRAPPER: 347ce7b43acc63aabca85f52dcc3991ce8bc7e84
   TARGET_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/ios-gecko-') && github.ref_name) || '' }}
 
 jobs:
@@ -83,7 +83,7 @@ jobs:
     name: Standard Gecko engine
     needs: preflight
     if: ${{ needs.preflight.outputs.resume_kind != 'dist' && needs.preflight.outputs.resume_kind != 'ipa' }}
-    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@c8a1abb589c82fc86a3d155406c115b0ef99d31b
+    uses: IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@347ce7b43acc63aabca85f52dcc3991ce8bc7e84
     with:
       revision: ${{ needs.preflight.outputs.revision }}
       artifact_scope: ${{ needs.preflight.outputs.artifact_scope }}
