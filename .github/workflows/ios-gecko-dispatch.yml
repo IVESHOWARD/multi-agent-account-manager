@@ -16,9 +16,13 @@ permissions:
   contents: write
   actions: read
 
+concurrency:
+  group: account-manager-gecko-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     if: github.repository == 'IVESHOWARD/multi-agent-account-manager'
-    uses: IVESHOWARD/multi-agent-account-manager/.github/workflows/ios-gecko.yml@ba68a05db168d36ccd75c1a8ecd3b0aa543e9a6d
+    uses: IVESHOWARD/multi-agent-account-manager/.github/workflows/ios-gecko.yml@19db7fcf5c6da378e024fc0101f09bfcbfb9d841
     with:
       source_ref: ${{ inputs.source_ref || 'ba68a05db168d36ccd75c1a8ecd3b0aa543e9a6d' }}
