@@ -40,8 +40,9 @@ The dedicated `ios-gecko-*` tag workflow runs in the account-manager fork.
 It pins the wrapper and its reusable engine workflow to the same SHA, checks
 the Firefox gitlink, builds standard Gecko only, and transfers the resulting
 dist within the same Actions run. Never substitute a browser IPA for this SDK.
-Use the same Xcode 26.6 for engine, framework, helper and app. The separate
-`v*` installer workflow remains WebKit-only.
+Use GitHub-hosted `xcode-27` runners with Xcode 27.2 for the engine, framework,
+helper and app; do not use self-hosted Macs. The separate `v*` installer
+workflow remains WebKit-only.
 
 On macOS, with PyYAML 6.0.3 and the iOS build dependencies installed, run
 `tools/release/build-maam-sdk.sh /absolute/path/to/sdk` from the pinned wrapper
