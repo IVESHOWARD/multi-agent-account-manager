@@ -23,6 +23,11 @@ assert workflow['jobs']['ios']['needs'] == ['preflight', 'gecko']
 assert workflow['permissions']['actions'] == 'read'
 assert workflow['jobs']['release']['permissions']['actions'] == 'read'
 assert workflow['jobs']['ios']['runs-on'] == 'xcode-27'
+rust_toolchain = next(
+    step for step in workflow['jobs']['ios']['steps']
+    if step.get('uses') == 'dtolnay/rust-toolchain@stable'
+)
+assert 'llvm-tools' in rust_toolchain.get('with', {}).get('components', '').split(',')
 preflight = workflow['jobs']['preflight']
 assert preflight['outputs']['source_revision'] == '${{ steps.pin.outputs.source_revision }}'
 assert preflight['outputs']['artifact_scope'] == '${{ steps.pin.outputs.artifact_scope }}'
