@@ -132,6 +132,23 @@ jobs:
           xcodebuild -version
           df -h .
           tar -xpf "$RUNNER_TEMP/dist/gecko-dist.tar"
+          # The clean helper entrypoint calls the system extension function;
+          # declare it explicitly for Clang's strict implicit-function check.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('tools/release/build-maam-sdk.sh')
+          source = path.read_text()
+          anchor = "(browser / 'Helper' / 'main.m').write_text('''#import <Foundation/Foundation.h>\n"
+          if source.count(anchor) != 1:
+              raise SystemExit('expected exactly one pinned clean-helper entrypoint generator')
+          source = source.replace(
+              anchor,
+              anchor + 'extern int NSExtensionMain(int argc, char *argv[]);\n',
+              1,
+          )
+          path.write_text(source)
+          print('Added the explicit system NSExtensionMain prototype to the temporary helper source.')
+          PY
           ./tools/release/build-maam-sdk.sh "$RUNNER_TEMP/maam-sdk"
       - uses: actions/setup-node@v4
         with:
