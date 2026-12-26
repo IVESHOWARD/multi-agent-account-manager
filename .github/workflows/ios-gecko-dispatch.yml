@@ -28,7 +28,7 @@ concurrency:
 jobs:
   build:
     if: github.repository == 'IVESHOWARD/multi-agent-account-manager'
-    uses: IVESHOWARD/multi-agent-account-manager/.github/workflows/ios-gecko.yml@36499b6006131a4ef0f2c297ebae2a6c09924020
+    uses: IVESHOWARD/multi-agent-account-manager/.github/workflows/ios-gecko.yml@6c557275d12f149063682b5532c9a99fb9cae82e
     with:
       source_ref: ${{ github.event.inputs.source_ref || 'ba68a05db168d36ccd75c1a8ecd3b0aa543e9a6d' }}
       release_tag: ${{ github.event.inputs.release_tag || github.ref_name }}
