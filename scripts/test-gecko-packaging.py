@@ -38,6 +38,13 @@ assert 'source_revision=$(git -C app rev-parse HEAD)' in preflight['steps'][2]['
 assert 'scope_name=${TARGET_TAG:-$GITHUB_REF_NAME}' in preflight['steps'][2]['run']
 assert workflow['jobs']['gecko']['with']['artifact_scope'] == '${{ needs.preflight.outputs.artifact_scope }}'
 ios_build = next(step for step in workflow['jobs']['ios']['steps'] if step.get('id') == 'build_ipa')
+# The Swift package's -F flag does not configure Cargo's earlier cdylib link.
+# Keep this as one encoded rustc argument, not whitespace-split RUSTFLAGS.
+sdk_env = ios_build['env']['MAAM_GECKO_SDK']
+assert ios_build['env']['CARGO_ENCODED_RUSTFLAGS'] == '-Lframework=' + sdk_env + '/Frameworks'
+assert 'RUSTFLAGS' not in ios_build['env']
+assert 'CARGO_ENCODED_RUSTFLAGS' not in workflow['env']
+assert 'bash scripts/build-ios-ipa.sh' in ios_build['run']
 assert "'source_ref': os.environ['SOURCE_REF']" in ios_build['run']
 assert "'wrapper': os.environ['WRAPPER']" in ios_build['run']
 assert "'tag': os.environ['TARGET_TAG']" in ios_build['run']
@@ -50,6 +57,10 @@ assert 'gh release create "$TARGET_TAG"' in release_script
 with tempfile.TemporaryDirectory() as name:
     root = Path(name)
     sdk = root / 'SDK directory'
+    rustflags = ios_build['env']['CARGO_ENCODED_RUSTFLAGS'].replace(
+        sdk_env, str(sdk), 1,
+    )
+    assert rustflags.split('\x1f') == ['-Lframework=' + str(sdk / 'Frameworks')]
     try:
         project['check'](sdk)
     except SystemExit as exc:

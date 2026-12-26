@@ -179,6 +179,10 @@ jobs:
         env:
           MAAM_GECKO: '1'
           MAAM_GECKO_SDK: ${{ runner.temp }}/maam-sdk
+          # Cargo emits a cdylib as well as libapp.a before XcodeGen runs.
+          # swift-rs does not forward the Swift compiler's -F to rustc's linker.
+          # One encoded argument also preserves framework paths with spaces.
+          CARGO_ENCODED_RUSTFLAGS: -Lframework=${{ runner.temp }}/maam-sdk/Frameworks
           SOURCE_REF: ${{ needs.preflight.outputs.source_revision }}
           TARGET_TAG: ${{ needs.preflight.outputs.target_tag }}
         run: |
