@@ -16,8 +16,22 @@ workflow = yaml.safe_load((scripts.parent / '.github/workflows/ios-gecko.yml').r
 pin = workflow['env']['WRAPPER']
 assert re.fullmatch('[a-f0-9]{40}', pin)
 assert workflow['jobs']['gecko']['uses'] == 'IVESHOWARD/reynard-browser/.github/workflows/maam-engine.yml@' + pin
-assert workflow['jobs']['release']['needs'] == 'ios'
-assert workflow['jobs']['ios']['needs'] == 'gecko'
+assert workflow['jobs']['release']['needs'] == ['preflight', 'gecko', 'ios']
+assert workflow['jobs']['ios']['needs'] == ['preflight', 'gecko']
+assert workflow['permissions']['actions'] == 'read'
+assert workflow['jobs']['release']['permissions']['actions'] == 'read'
+assert workflow['jobs']['ios']['runs-on'] == 'xcode-27'
+preflight = workflow['jobs']['preflight']
+assert preflight['outputs']['source_revision'] == '${{ steps.pin.outputs.source_revision }}'
+assert 'git -C app rev-parse HEAD' in preflight['steps'][2]['run']
+assert 'test_find_maam_resume.py' in preflight['steps'][2]['run']
+ios_build = next(step for step in workflow['jobs']['ios']['steps'] if step.get('id') == 'build_ipa')
+assert "'source_ref': os.environ['SOURCE_REF']" in ios_build['run']
+assert "'wrapper': os.environ['WRAPPER']" in ios_build['run']
+release_script = workflow['jobs']['release']['steps'][-1]['run']
+assert '--clobber' in release_script and '--draft' in release_script
+assert 'Refusing to overwrite an already published release' in release_script
+assert "'tag': os.environ['GITHUB_REF_NAME']" in release_script
 
 with tempfile.TemporaryDirectory() as name:
     root = Path(name)
