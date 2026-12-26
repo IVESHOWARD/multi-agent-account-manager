@@ -1,5 +1,5 @@
 name: Account Manager · iOS Gecko launcher
-run-name: Account Manager Gecko · ${{ github.ref_name }}
+run-name: Account Manager Gecko · ${{ github.event.inputs.release_tag || github.ref_name }}
 
 on:
   push:
@@ -11,14 +11,24 @@ on:
         required: false
         default: ba68a05db168d36ccd75c1a8ecd3b0aa543e9a6d
         type: string
+      release_tag:
+        description: Existing iOS Gecko release tag to update
+        required: false
+        default: ios-gecko-0.1.15
+        type: string
 
 permissions:
   contents: write
   actions: read
 
+concurrency:
+  group: account-manager-gecko-${{ github.event.inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   build:
     if: github.repository == 'IVESHOWARD/multi-agent-account-manager'
-    uses: IVESHOWARD/multi-agent-account-manager/.github/workflows/ios-gecko.yml@ba68a05db168d36ccd75c1a8ecd3b0aa543e9a6d
+    uses: IVESHOWARD/multi-agent-account-manager/.github/workflows/ios-gecko.yml@a68a020d79f0f8207245ed4d8e37dc059ce5e202
     with:
-      source_ref: ${{ inputs.source_ref || 'ba68a05db168d36ccd75c1a8ecd3b0aa543e9a6d' }}
+      source_ref: ${{ github.event.inputs.source_ref || 'ba68a05db168d36ccd75c1a8ecd3b0aa543e9a6d' }}
+      release_tag: ${{ github.event.inputs.release_tag || github.ref_name }}
