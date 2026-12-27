@@ -53,6 +53,7 @@ public final class GeckoAccountSessionAdapter: NSObject, AccountSessionJavaScrip
   public var loadErrorDidOccur: ((String) -> Void)?
   public var navigationPolicy: ((URL, LoadRequest, Bool) -> Bool)?
   public var createPopupSession: (@MainActor (String, String, LoadRequestTarget) async -> GeckoSession?)?
+  private let debugSurface: String
 
   // These run when Gecko reports page start, not at the engine's true
   // document_start checkpoint. Use a Gecko WebExtension content script for
@@ -73,12 +74,14 @@ public final class GeckoAccountSessionAdapter: NSObject, AccountSessionJavaScrip
     isPrivateMode: Bool = false,
     windowId: String? = nil,
     autoOpen: Bool = true,
+    debugSurface: String = "main",
     navigationStartScripts: [String] = [],
     documentEndScripts: [String] = []
   ) {
     session = GeckoSession(isPrivateMode: isPrivateMode, sessionContextId: profileContextId)
     let geckoView = GeckoView(frame: .zero)
     view = geckoView
+    self.debugSurface = debugSurface
     self.navigationStartScripts = navigationStartScripts
     self.documentEndScripts = documentEndScripts
     super.init()
@@ -161,6 +164,9 @@ public final class GeckoAccountSessionAdapter: NSObject, AccountSessionJavaScrip
   nonisolated public func onPageStart(session: GeckoSession, url: String) {
     Task { @MainActor [weak self] in
       guard let self else { return }
+      var fields = AccountSessionDebugLog.urlFields(URL(string: url))
+      fields["surface"] = self.debugSurface
+      AccountSessionDebugLog.record("gecko.page_start", fields: fields)
       let scripts = [GeckoAccountSessionBridge.messageShim] + self.navigationStartScripts
       self.evaluateJavaScript(scripts.joined(separator: "\n"), completion: nil)
       self.pageDidStart?(url)
@@ -170,6 +176,10 @@ public final class GeckoAccountSessionAdapter: NSObject, AccountSessionJavaScrip
   nonisolated public func onPageStop(session: GeckoSession, success: Bool) {
     Task { @MainActor [weak self] in
       guard let self else { return }
+      AccountSessionDebugLog.record("gecko.page_stop", fields: [
+        "surface": self.debugSurface,
+        "success": String(success),
+      ])
       guard success else {
         self.pageDidStop?(false)
         return
@@ -183,7 +193,11 @@ public final class GeckoAccountSessionAdapter: NSObject, AccountSessionJavaScrip
 
   nonisolated public func onLocationChange(session: GeckoSession, url: String?, permissions: [ContentPermission]) {
     Task { @MainActor [weak self] in
-      self?.locationDidChange?(url)
+      guard let self else { return }
+      var fields = AccountSessionDebugLog.urlFields(url.flatMap { URL(string: $0) })
+      fields["surface"] = self.debugSurface
+      AccountSessionDebugLog.record("gecko.location_changed", fields: fields)
+      self.locationDidChange?(url)
     }
   }
 
@@ -211,6 +225,9 @@ public final class GeckoAccountSessionAdapter: NSObject, AccountSessionJavaScrip
 
   nonisolated public func onLoadError(session: GeckoSession, error: WebRequestError) -> String? {
     let description = error.localizedDescription
+    var fields = AccountSessionDebugLog.urlFields(error.uri.flatMap { URL(string: $0) })
+    fields["kind"] = error.kind.rawValue
+    AccountSessionDebugLog.record("gecko.load_error", fields: fields)
     Task { @MainActor [weak self] in
       self?.loadErrorDidOccur?(description)
     }
@@ -235,15 +252,40 @@ public final class GeckoAccountSessionAdapter: NSObject, AccountSessionJavaScrip
     windowId: String,
     target: LoadRequestTarget
   ) async -> GeckoSession? {
-    await createPopupSession?(uri, windowId, target)
+    await handleNewSession(uri: uri, windowId: windowId, target: target)
+  }
+
+  @MainActor
+  private func handleNewSession(uri: String, windowId: String, target: LoadRequestTarget) async -> GeckoSession? {
+    var fields = AccountSessionDebugLog.urlFields(URL(string: uri))
+    fields["surface"] = debugSurface
+    fields["window_id_present"] = String(!windowId.isEmpty)
+    fields["target"] = String(describing: target)
+    AccountSessionDebugLog.record("gecko.popup_requested", fields: fields)
+    let popup = await createPopupSession?(uri, windowId, target)
+    fields["accepted"] = String(popup != nil)
+    AccountSessionDebugLog.record("gecko.popup_result", fields: fields)
+    return popup
   }
 
   private func navigationResult(for request: LoadRequest, isMainFrame: Bool) -> AllowOrDeny {
-    guard let url = URL(string: request.uri),
-          navigationPolicy?(url, request, isMainFrame) == true else {
+    guard let url = URL(string: request.uri) else {
+      AccountSessionDebugLog.record("gecko.navigation_decision", fields: [
+        "surface": debugSurface,
+        "allowed": "false",
+        "reason": "invalid_uri",
+        "main_frame": String(isMainFrame),
+      ])
       return .deny
     }
-    return .allow
+    let allowed = navigationPolicy?(url, request, isMainFrame) == true
+    var fields = AccountSessionDebugLog.urlFields(url)
+    fields["surface"] = debugSurface
+    fields["allowed"] = String(allowed)
+    fields["main_frame"] = String(isMainFrame)
+    fields["reason"] = navigationPolicy == nil ? "missing_policy" : (allowed ? "policy_allowed" : "policy_denied")
+    AccountSessionDebugLog.record("gecko.navigation_decision", fields: fields)
+    return allowed ? .allow : .deny
   }
 
   private func pollMessages() {

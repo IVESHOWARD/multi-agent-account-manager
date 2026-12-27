@@ -1,15 +1,24 @@
 # Gecko account-session backend
 
-The account-session plugin keeps WebKit as its default backend. The controller
-routes main-session `load`, `reload`, `stop`, and JavaScript evaluation through
-`AccountSessionJavaScriptEngine`; `WKAccountSessionAdapter` is the default
-implementation. In a build compiled with `MAAM_GECKO`, either setting
-`MAAM_USE_GECKO=1` in the launch environment or setting the app's Boolean
-`MAAMUseGecko` Info.plist key to `true` selects Gecko for accounts without a
-configured proxy. Only the dedicated Gecko build sets this key.
-Accounts with a proxy continue to use WK because Gecko proxy routing is not
-implemented. Gecko selection also means the WK Cookie vault is not imported;
-existing accounts may need to sign in again in that backend.
+The account-session plugin keeps WebKit as its backend in ordinary iOS builds.
+The controller routes main-session `load`, `reload`, `stop`, and JavaScript
+evaluation through `AccountSessionJavaScriptEngine`. In a build compiled with
+`MAAM_GECKO`, either setting `MAAM_USE_GECKO=1` in the launch environment or
+setting the app's Boolean `MAAMUseGecko` Info.plist key to `true` selects Gecko.
+Only the dedicated Gecko build sets this key. If Gecko was explicitly selected
+but the account has a proxy, the session now stops with an explanation instead
+of silently using WK: Gecko proxy routing is not implemented, and ignoring the
+proxy would be unsafe. Gecko selection also means the WK Cookie vault is not
+imported; existing accounts may need to sign in again in that backend.
+
+The selected backend is appended to the account-session header (`Gecko` or
+`WebKit`). iOS builds also write a bounded JSONL diagnostic log to
+`Documents/account-session-debug.jsonl`, which can be collected in the iOS
+Files app under the app's folder. It records build/opt-in/proxy-presence and
+engine-selection reasons, Gecko navigation decisions, popup outcomes, and
+load lifecycle events. URL logging is limited to scheme and host; it does not
+record URL paths or queries, proxy values, cookies, page contents, or login
+identifiers. The file rotates after 512 KiB.
 
 The adapter expects the GeckoView wrapper from the Reynard project, with the
 following public API additions applied to `GeckoSession.swift`:

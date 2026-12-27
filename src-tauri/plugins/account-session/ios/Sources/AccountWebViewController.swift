@@ -904,11 +904,56 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       return
     }
 
-    #if MAAM_GECKO
-    let geckoRequested = ProcessInfo.processInfo.environment["MAAM_USE_GECKO"] == "1" ||
-      Bundle.main.object(forInfoDictionaryKey: "MAAMUseGecko") as? Bool == true
+    let geckoEnvironmentOptIn = ProcessInfo.processInfo.environment["MAAM_USE_GECKO"] == "1"
+    let geckoInfoOptIn = Bundle.main.object(forInfoDictionaryKey: "MAAMUseGecko") as? Bool == true
+    let geckoRequested = geckoEnvironmentOptIn || geckoInfoOptIn
     let hasAccountProxy = !(spec.proxyUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    if geckoRequested && !hasAccountProxy {
+    let entryURL = URL(string: spec.entryUrl)
+    #if MAAM_GECKO
+    let geckoCompiled = true
+    #else
+    let geckoCompiled = false
+    #endif
+    AccountSessionDebugLog.record("session.open_requested", fields: [
+      "provider_id": spec.providerId,
+      "switch_seq": String(spec.switchSeq),
+      "view_instance_id": String(spec.viewInstanceId),
+      "entry_scheme": entryURL?.scheme?.lowercased() ?? "invalid",
+      "entry_host": entryURL?.host?.lowercased() ?? "none",
+      "gecko_compiled": String(geckoCompiled),
+      "gecko_env_opt_in": String(geckoEnvironmentOptIn),
+      "gecko_info_opt_in": String(geckoInfoOptIn),
+      "proxy_configured": String(hasAccountProxy),
+    ])
+
+    #if MAAM_GECKO
+    if geckoRequested {
+      guard !hasAccountProxy else {
+        AccountSessionDebugLog.record("engine.selected", fields: [
+          "backend": "unavailable",
+          "reason": "account_proxy_unsupported",
+          "provider_id": spec.providerId,
+          "switch_seq": String(spec.switchSeq),
+          "view_instance_id": String(spec.viewInstanceId),
+        ])
+        AccountSessionCoordinator.shared.emitSessionFailed(
+          spec: spec,
+          reason: AccountSessionLanguage.text(
+            "Gecko 版暂不支持此账号配置的代理，已停止打开，未切回 WebKit。请为此账号关闭代理后重试。",
+            "The Gecko build does not support this account's proxy yet. The session was stopped instead of silently falling back to WebKit. Disable the account proxy and try again."
+          )
+        )
+        dismissSafely()
+        return
+      }
+      AccountSessionDebugLog.record("engine.selected", fields: [
+        "backend": "gecko",
+        "reason": "gecko_opt_in",
+        "provider_id": spec.providerId,
+        "switch_seq": String(spec.switchSeq),
+        "view_instance_id": String(spec.viewInstanceId),
+      ])
+      titleLabel.text = AccountSessionLanguage.localizeTitle("\(spec.providerName) · \(spec.alias) · Gecko")
       let gecko = GeckoAccountSessionAdapter(
         profileContextId: uuid.uuidString.lowercased(),
         navigationStartScripts: [spec.timezoneInitScript].compactMap { $0 },
@@ -930,13 +975,34 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         engineView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
       ])
       spinner.startAnimating()
+      AccountSessionDebugLog.record("main.load_requested", fields: [
+        "backend": "gecko",
+        "entry_scheme": entryURL?.scheme?.lowercased() ?? "invalid",
+        "entry_host": entryURL?.host?.lowercased() ?? "none",
+      ])
       gecko.load(spec.entryUrl)
       probeTimer = Timer.scheduledTimer(withTimeInterval: 1.1, repeats: true) { [weak self] _ in
         Task { @MainActor [weak self] in self?.runProbeTick() }
       }
       return
     }
+    AccountSessionDebugLog.record("engine.selected", fields: [
+      "backend": "webkit",
+      "reason": "gecko_opt_in_disabled",
+      "provider_id": spec.providerId,
+      "switch_seq": String(spec.switchSeq),
+      "view_instance_id": String(spec.viewInstanceId),
+    ])
+    #else
+    AccountSessionDebugLog.record("engine.selected", fields: [
+      "backend": "webkit",
+      "reason": geckoRequested ? "gecko_not_compiled" : "gecko_opt_in_disabled",
+      "provider_id": spec.providerId,
+      "switch_seq": String(spec.switchSeq),
+      "view_instance_id": String(spec.viewInstanceId),
+    ])
     #endif
+    titleLabel.text = AccountSessionLanguage.localizeTitle("\(spec.providerName) · \(spec.alias) · WebKit")
 
     let dataStore: WKWebsiteDataStore
     if #available(iOS 17.0, *) {
@@ -1017,6 +1083,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
 
     if let entryUrl = URL(string: spec.entryUrl) {
+      AccountSessionDebugLog.record("main.load_requested", fields: [
+        "backend": "webkit",
+        "entry_scheme": entryUrl.scheme?.lowercased() ?? "invalid",
+        "entry_host": entryUrl.host?.lowercased() ?? "none",
+      ])
       spinner.startAnimating()
       if #available(iOS 17.0, *) {
         let uuid = spec.uuid
@@ -1327,6 +1398,17 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   }
 
   private func closePopupWebView() {
+    #if MAAM_GECKO
+    if popupWebView != nil || popupGeckoAdapter != nil {
+      AccountSessionDebugLog.record("popup.closed", fields: [
+        "backend": popupGeckoAdapter == nil ? "webkit" : "gecko",
+      ])
+    }
+    #else
+    if popupWebView != nil {
+      AccountSessionDebugLog.record("popup.closed", fields: ["backend": "webkit"])
+    }
+    #endif
     if let popup = popupWebView,
        popup.configuration.userContentController !== mainWebView?.configuration.userContentController {
       popup.configuration.userContentController.removeScriptMessageHandler(forName: "maamDownload")
@@ -1379,6 +1461,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       )
     }
     let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+    AccountSessionDebugLog.record("webkit.navigation_requested", fields: [
+      "scheme": scheme,
+      "host": url.host?.lowercased() ?? "none",
+      "main_frame": String(isMainFrame),
+      "surface": webView === popupWebView ? "popup" : "main",
+    ])
     if #available(iOS 14.5, *),
        (navigationAction.shouldPerformDownload || (isMainFrame && shouldTreatUrlAsDirectDownload(url, isPopup: webView === popupWebView))),
        (scheme == "https" || scheme == "blob" || scheme == "data"),
@@ -1556,6 +1644,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 
   private func handleLoadError(_ webView: WKWebView, error: Error) {
     let nsErr = error as NSError
+    var loadFields = AccountSessionDebugLog.urlFields(webView.url)
+    loadFields["surface"] = webView === popupWebView ? "popup" : "main"
+    loadFields["domain"] = nsErr.domain
+    loadFields["code"] = String(nsErr.code)
+    AccountSessionDebugLog.record("webkit.load_error", fields: loadFields)
     if webView === popupWebView {
       if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
         return
@@ -1627,6 +1720,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         profileContextId: uuid.uuidString.lowercased(),
         windowId: windowId,
         autoOpen: false,
+        debugSurface: "popup",
         navigationStartScripts: [self.currentSpec.timezoneInitScript].compactMap { $0 },
         documentEndScripts: [self.currentSpec.desktopBridgeScript].compactMap { $0 }
       )
@@ -1650,6 +1744,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       popup.session.onDidOpen = { [weak self, weak popup] in
         attachPopupSessionView?()
         guard let self, let popup else { return }
+        AccountSessionDebugLog.record("gecko.popup_mounted", fields: [
+          "surface": "popup",
+          "window_id_present": String(!windowId.isEmpty),
+        ])
         popup.view.translatesAutoresizingMaskIntoConstraints = false
         self.popupWebSlot.addSubview(popup.view)
         NSLayoutConstraint.activate([

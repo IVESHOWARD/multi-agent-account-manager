@@ -11,9 +11,25 @@ REYNARD_STORAGE = (ROOT.parent / "reynard-browser-reference/browser/GeckoView/Co
 REYNARD_STORAGE_PATCH = (ROOT.parent / "reynard-browser-reference/patches/mobile/shared/modules/geckoview/GeckoViewStorageController.sys.mjs.patch").read_text()
 
 checks = {
-    "runtime opt-in is explicit": 'environment["MAAM_USE_GECKO"] == "1"' in CONTROLLER,
-    "WK remains the default backend": "mainEngine = WKAccountSessionAdapter(webView: wv)" in CONTROLLER and "if geckoRequested && !hasAccountProxy" in CONTROLLER,
-    "proxy accounts retain WK fallback": "if geckoRequested && !hasAccountProxy" in CONTROLLER,
+    "runtime opt-in and build state are recorded": all(
+        token in CONTROLLER
+        for token in ("environment[\"MAAM_USE_GECKO\"] == \"1\"", "gecko_compiled", "gecko_info_opt_in", "proxy_configured")
+    ),
+    "Gecko is selected when opted in and proxy-free": "if geckoRequested {" in CONTROLLER and '"backend": "gecko"' in CONTROLLER,
+    "unsupported proxy does not silently fall back to WebKit": all(
+        token in CONTROLLER
+        for token in ("account_proxy_unsupported", "未切回 WebKit", "gecko_not_compiled")
+    ),
+    "selected backend is visible and logged": all(token in CONTROLLER for token in ("engine.selected", "· Gecko", "· WebKit")),
+    "Gecko routing and popup lifecycle are logged": all(
+        token in ADAPTER
+        for token in ("gecko.navigation_decision", "gecko.popup_requested", "gecko.popup_result", "gecko.load_error")
+    ),
+    "diagnostic log is bounded and Files-accessible": (
+        "account-session-debug.jsonl" in (ROOT / "src-tauri/plugins/account-session/ios/Sources/AccountSessionDebugLog.swift").read_text()
+        and "512 * 1024" in (ROOT / "src-tauri/plugins/account-session/ios/Sources/AccountSessionDebugLog.swift").read_text()
+        and "UIFileSharingEnabled" in (ROOT / "scripts/build-ios-ipa.sh").read_text()
+    ),
     "Gecko uses stable per-account context": "profileContextId: uuid.uuidString.lowercased()" in CONTROLLER,
     "Gecko engine is mounted and loaded": "contentContainer.addSubview(engineView)" in CONTROLLER and "gecko.load(spec.entryUrl)" in CONTROLLER,
     "Gecko callbacks are attached": "attachGeckoCallbacks(gecko)" in CONTROLLER,
@@ -37,7 +53,10 @@ checks = {
         term in REYNARD_STORAGE_PATCH
         for term in ("this.clearSessionContextData(aData.contextId, aCallback)", "async clearSessionContextData(aContextId, aCallback)", "aCallback?.onSuccess()", "request.callback")
     ),
-    "known behavior gaps are documented": all(term in DOC for term in ("Cookie import/export", "native download parity", "document-start", "proxy routing", "enqueue acknowledgement")),
+    "known behavior gaps and diagnostics are documented": all(
+        term in DOC
+        for term in ("Cookie import/export", "native download parity", "document-start", "proxy routing", "enqueue acknowledgement", "account-session-debug.jsonl", "URL paths or queries")
+    ),
     "installed app has an explicit opt-in key": "MAAMUseGecko" in CONTROLLER and "MAAMUseGecko" in DOC and "info.get('MAAMUseGecko') is True" in (ROOT / "scripts/gecko-project.py").read_text(),
 }
 
